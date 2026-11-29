@@ -51,6 +51,7 @@ OORT is that logic rebuilt as a proper integration. A tracked person counts for 
   - [Rooms](#rooms)
   - [People](#people)
 - [Entities](#entities)
+- [Actions](#actions)
 - [Data updates](#data-updates)
   - [Recorder and database size](#recorder-and-database-size)
 - [Fallback and stale sensors](#fallback-and-stale-sensors)
@@ -116,13 +117,14 @@ For each room you configure, OORT tracks a **weight** between 0 and 1, driven by
 
 | Status | Meaning | Target weight |
 |---|---|---|
+| `hold` | The room is held with the [`hold_room` action](#actions), e.g. to warm or cool it before you go in | *Person weight* (default `1.0`) |
 | `person` | A configured person is located in this room | *Person weight* (default `1.0`) |
 | `occupied` | An occupancy sensor or template says the room is occupied, but no tracked person is in it | *Occupied weight* (default `0.4`) |
 | `unoccupied` | Neither of the above | *Unoccupied weight* (default `0.001`) |
 | `open` | An opening entity is on, or the opening template is true — the room is left out | `0` |
 | `dropout` | The room's temperature sensor has no usable reading — the room is left out | `0` |
 
-The first matching status applies, in the order `open`, `dropout`, `person`, `occupied`, `unoccupied`. Despite its name, `open` covers anything you want a room left out for: an open window, a space heater, a thermostat mode (see [Examples](#examples)).
+The first matching status applies, in the order `open`, `dropout`, `hold`, `person`, `occupied`, `unoccupied`. Despite its name, `open` covers anything you want a room left out for: an open window, a space heater, a thermostat mode (see [Examples](#examples)).
 
 The weight doesn't jump straight to its target — it moves there exponentially, over a configurable time constant (a "tau", in minutes) that's different for rising into a status and falling out of it. This smooths out someone briefly walking through a room, or a motion sensor's usual on/off flicker.
 
@@ -367,7 +369,7 @@ Its state is the room's current weight (a number between 0 and the largest of th
 | Attribute | Meaning |
 |---|---|
 | `area_id` | The ID of the room's Home Assistant area. |
-| `status` | `open`, `dropout`, `person`, `occupied`, or `unoccupied` — see [How it works](#how-it-works). |
+| `status` | `open`, `dropout`, `hold`, `person`, `occupied`, or `unoccupied` — see [How it works](#how-it-works). |
 | `open` | `true` while an opening entity is on or the opening template is true; otherwise `false`. |
 | `temperature_available` | Whether the room's temperature sensor currently has a usable reading. |
 | `temperature_stale` | `true` once the temperature sensor hasn't had a usable reading for longer than the stale limit (counted from when it was last seen working; time Home Assistant spends down doesn't count) — see [Fallback and stale sensors](#fallback-and-stale-sensors). |
@@ -377,9 +379,10 @@ Its state is the room's current weight (a number between 0 and the largest of th
 | `target_weight` | The weight this room is currently moving toward. |
 | `tau` | The time constant (minutes) currently used to move toward `target_weight`. |
 | `tau_name` | Which tau that is: `person_rise`, `person_fall`, `occupancy_rise`, `occupancy_fall`, `open` or `dropout` — so you can see both the direction and the reason. |
-| `last_occupied_state` | The last status that was `person` or `occupied` (used to pick the correct fall tau); `null` if the room has never been occupied. |
+| `last_occupied_state` | The last status that was `person` or `occupied` (used to pick the correct fall tau; a hold counts as `person`); `null` if the room has never been occupied. |
+| `hold_until` | When the room's hold ends; `null` when it isn't held — see [Actions](#actions). |
 
-Each room's state is restored across a Home Assistant restart and when the zone is reloaded or reconfigured: its weight, status and last reading. The downtime itself isn't counted as elapsed time — the room resumes at the weight it had before rather than jumping as if time had passed. The saved reading is reused until the sensor reports again; it goes stale on the usual stale limit, counting only time Home Assistant is running. A room whose weight sensor is disabled isn't saved, so it starts again from 0 after every restart or reload.
+Each room's state is restored across a Home Assistant restart and when the zone is reloaded or reconfigured: its weight, status, last reading and any hold. The downtime itself isn't counted as elapsed time — the room resumes at the weight it had before rather than jumping as if time had passed. The saved reading is reused until the sensor reports again; it goes stale on the usual stale limit, counting only time Home Assistant is running. A room whose weight sensor is disabled isn't saved, so it starts again from 0 after every restart or reload.
 
 ### `Temperature` sensor
 
@@ -389,6 +392,32 @@ Its state is the zone's occupancy-weighted temperature, rounded to 0.1°, in the
 |---|---|
 | `contributing_rooms` | How many rooms are steering the weighted average: they have a valid temperature and a weight that shows as more than 0 (at least 0.00005). An open room drops out of the count once its weight has faded; a new room joins once its weight starts rising. |
 | `fallback` | `true` when the fallback term's weight is more than the total weight of the rooms with a usable reading — see below. |
+
+## Actions
+
+Both actions target `<Room> weight` sensors. Target the weight sensor itself: an area target only reaches it if you've assigned the sensor to that area (see [Known limitations](#known-limitations)). Targeting a zone's device acts on every room in the zone.
+
+| Action | Fields | What it does |
+|---|---|---|
+| `overengineered_occupied_room_temperature.hold_room` | `duration` (1 minute to 24 hours) | Counts each room as occupied by a person until `duration` from now, whatever its people and occupancy sensors say: status `hold`, moving toward the person weight at the person rise tau, with no enter delay. Holding a held room again sets its end afresh, sooner or later. |
+| `overengineered_occupied_room_temperature.cancel_hold` | — | Ends each room's hold now. Rooms without a hold are left as they are. |
+
+People and occupancy sensors don't end a hold, and they keep being tracked (delays included) underneath it. When the hold ends the room goes back to what they say then; an empty room falls as if a person had just left (person fall tau). An open room or a dropped-out temperature sensor still leaves a held room out, while the hold keeps running. A hold survives restarts and reloads and ends at its original time — at once, if that passed while Home Assistant was down.
+
+A dashboard button that warms or cools the den for half an hour before you go in:
+
+```yaml
+type: button
+name: Den for 30 min
+icon: mdi:sofa
+tap_action:
+  action: perform-action
+  perform_action: overengineered_occupied_room_temperature.hold_room
+  target:
+    entity_id: sensor.oort_home_den_weight
+  data:
+    duration: "00:30:00"
+```
 
 ## Data updates
 
@@ -451,7 +480,7 @@ So during a total sensor outage the thermostat gets the last readings for at mos
 
 ## Startup grace period
 
-When Home Assistant itself is starting, OORT holds every room's weight at whatever it was restored to (or 0, if there's nothing to restore) until **2 minutes** after Home Assistant has finished starting. Reloading or reconfiguring the integration while Home Assistant is already running doesn't start a grace period. Inputs, status and dropout tracking are still updated live during this hold — only the weight itself is frozen — so the very first minutes after a restart don't produce a temperature swung by rooms racing back up from 0.
+When Home Assistant itself is starting, OORT freezes every room's weight at whatever it was restored to (or 0, if there's nothing to restore) until **2 minutes** after Home Assistant has finished starting. Reloading or reconfiguring the integration while Home Assistant is already running doesn't start a grace period. Inputs, status, dropout tracking and holds are still updated live during the grace period — only the weight itself is frozen — so the very first minutes after a restart don't produce a temperature swung by rooms racing back up from 0.
 
 ## Known limitations
 

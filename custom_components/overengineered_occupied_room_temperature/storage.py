@@ -91,4 +91,5 @@ def saved_room_state(data: Mapping[str, Any]) -> RoomState | None:
         person_since=person_since,
         occupied=occupied,
         occupied_since=occupied_since,
+        hold_until=_number(data.get("hold_until")),
     )

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any
 
 from homeassistant.components.sensor import (
@@ -90,6 +91,14 @@ class RoomWeightSensor(_OortSensor, RestoreEntity):
     def _async_on_runtime_update(self) -> None:
         if self._room.write_pending:
             self.async_write_ha_state()
+
+    async def async_hold_room(self, duration: timedelta) -> None:
+        """Hold the room as person-occupied for ``duration`` from now."""
+        self._runtime.async_hold(self._room, duration)
+
+    async def async_cancel_hold(self) -> None:
+        """End the room's hold now."""
+        self._runtime.async_cancel_hold(self._room)
 
     @property
     def native_value(self) -> float:

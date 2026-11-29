@@ -528,5 +528,21 @@
         "name": "{room} weight"
       }
     }
+  },
+  "services": {
+    "hold_room": {
+      "name": "Hold room",
+      "description": "Counts the targeted rooms as occupied by a person for a while, whatever their people and occupancy sensors say, e.g. to warm or cool a room before you go in. An open room still doesn't count. Holding a held room again starts its time afresh.",
+      "fields": {
+        "duration": {
+          "name": "Duration",
+          "description": "How long to hold each room, from 1 minute to 24 hours."
+        }
+      }
+    },
+    "cancel_hold": {
+      "name": "Cancel hold",
+      "description": "Ends the targeted rooms' holds now; each room goes back to what its people and occupancy sensors say. Rooms without a hold are left as they are."
+    }
   }
 }

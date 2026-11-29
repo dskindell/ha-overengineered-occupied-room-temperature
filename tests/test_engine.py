@@ -104,11 +104,26 @@ class TestStatusAndTarget:
     def test_status_priority(self, room_inputs: RoomInputs, expected: Status) -> None:
         assert room_status(room_inputs) is expected
 
+    @pytest.mark.parametrize(
+        ("room_inputs", "expected"),
+        [
+            (inputs(open=True), Status.OPEN),
+            (inputs(temperature=None), Status.DROPOUT),
+            (inputs(person=True, occupied=True), Status.HOLD),
+            (inputs(), Status.HOLD),
+        ],
+    )
+    def test_a_hold_ranks_after_open_and_dropout(
+        self, room_inputs: RoomInputs, expected: Status
+    ) -> None:
+        assert room_status(room_inputs, held=True) is expected
+
     def test_targets(self) -> None:
         weights = Weights(person=1.0, occupied=0.5, base=0.001)
         assert target_weight(Status.OPEN, weights) == 0.0
         assert target_weight(Status.DROPOUT, weights) == 0.0
         assert target_weight(Status.PERSON, weights) == 1.0
+        assert target_weight(Status.HOLD, weights) == 1.0
         assert target_weight(Status.OCCUPIED, weights) == 0.5
         assert target_weight(Status.UNOCCUPIED, weights) == 0.001
 
@@ -118,6 +133,7 @@ class TestSelectTau:
 
     def test_rises(self) -> None:
         assert select_tau(Status.PERSON, None, self.taus) == 1
+        assert select_tau(Status.HOLD, None, self.taus) == 1
         assert select_tau(Status.OCCUPIED, None, self.taus, rising=True) == 3
 
     def test_fall_uses_last_occupied_state(self) -> None:
@@ -729,3 +745,89 @@ class TestDelays:
         assert step_zone(rooms, 100.0).next_deadline == 130.0
         assert step_zone({"c": rooms["c"]}, 100.0).next_deadline == 220.0
         assert step_zone({"a": (self.EMPTY, inputs(), self.CONFIG)}, 100.0).next_deadline is None
+
+
+class TestHold:
+    CONFIG = TestDelays.CONFIG
+    EMPTY = TestDelays.EMPTY
+    UNTIL = 10 * MINUTE
+
+    def held(self, state: RoomState | None = None) -> RoomState:
+        return replace(state or self.EMPTY, hold_until=self.UNTIL)
+
+    def test_a_held_room_rises_toward_the_person_weight_at_once(self) -> None:
+        state = step_room(self.held(), inputs(), self.CONFIG, 30.0)
+        assert (state.status, state.target, state.tau_name) == (
+            Status.HOLD,
+            self.CONFIG.weights.person,
+            TauName.PERSON_RISE,
+        )
+        assert state.last_occupied_state is Status.PERSON
+        assert state.hold_until == self.UNTIL
+
+    def test_presence_changes_leave_the_hold_alone(self) -> None:
+        state = self.held()
+        for t, room_inputs in enumerate(
+            [inputs(person=True), inputs(occupied=True), inputs(), inputs(person=True)], start=1
+        ):
+            state = step_room(state, room_inputs, self.CONFIG, t * MINUTE)
+            assert (state.status, state.hold_until) == (Status.HOLD, self.UNTIL)
+
+    def test_delays_keep_running_under_the_hold(self) -> None:
+        state = step_room(self.held(), inputs(person=True), self.CONFIG, 60.0)
+        state = step_room(state, inputs(person=True), self.CONFIG, 120.0)
+        assert (state.status, state.person_present) == (Status.HOLD, True)
+        state = step_room(state, inputs(person=True), self.CONFIG, self.UNTIL)
+        assert (state.status, state.hold_until) == (Status.PERSON, None)
+
+    def test_the_hold_lasts_until_its_end(self) -> None:
+        state = step_room(self.held(), inputs(), self.CONFIG, self.UNTIL - 1)
+        assert state.status is Status.HOLD
+        state = step_room(state, inputs(), self.CONFIG, self.UNTIL)
+        assert (state.status, state.hold_until) == (Status.UNOCCUPIED, None)
+
+    def test_an_empty_room_falls_from_a_hold_like_a_person_left(self) -> None:
+        state = step_room(self.held(), inputs(), self.CONFIG, 0.0)
+        state = step_room(state, inputs(), self.CONFIG, self.UNTIL)
+        assert state.tau_name is TauName.PERSON_FALL
+
+    def test_lingering_motion_after_a_hold_falls_at_person_fall(self) -> None:
+        state = step_room(self.held(), inputs(occupied=True), self.CONFIG, 0.0)
+        state = step_room(state, inputs(occupied=True), self.CONFIG, self.UNTIL)
+        assert (state.status, state.tau_name) == (Status.OCCUPIED, TauName.PERSON_FALL)
+
+    def test_a_short_hold_ending_on_motion_continues_like_a_person_left(self) -> None:
+        state = step_room(
+            replace(self.EMPTY, hold_until=MINUTE), inputs(occupied=True), self.CONFIG, 0
+        )
+        state = step_room(state, inputs(occupied=True), self.CONFIG, MINUTE)
+        assert state.weight < self.CONFIG.weights.occupied
+        assert (state.status, state.tau_name) == (Status.OCCUPIED, TauName.PERSON_FALL)
+
+    def test_an_open_room_is_still_left_out_while_its_hold_runs(self) -> None:
+        state = step_room(self.held(), inputs(open=True), self.CONFIG, 60.0)
+        assert (state.status, state.target, state.hold_until) == (Status.OPEN, 0.0, self.UNTIL)
+        state = step_room(state, inputs(), self.CONFIG, 120.0)
+        assert state.status is Status.HOLD
+
+    def test_a_dropped_out_room_is_still_left_out(self) -> None:
+        state = step_room(self.held(), inputs(temperature=None), self.CONFIG, 60.0)
+        assert (state.status, state.hold_until) == (Status.DROPOUT, self.UNTIL)
+
+    def test_a_hold_runs_out_during_grace_but_the_weight_stays(self) -> None:
+        state = step_room(self.held(), inputs(), self.CONFIG, 0.0)
+        state = step_room(state, inputs(), self.CONFIG, 5 * MINUTE)
+        weight = state.weight
+        state = step_room(state, inputs(), self.CONFIG, self.UNTIL, grace=True)
+        assert (state.status, state.weight) == (Status.UNOCCUPIED, weight)
+
+    def test_the_hold_end_is_a_deadline(self) -> None:
+        state = step_room(self.held(), inputs(), self.CONFIG, 60.0)
+        assert pending_deadline(state, self.CONFIG.delays) == self.UNTIL
+        state = step_room(self.held(), inputs(occupied=True), self.CONFIG, 60.0)
+        assert pending_deadline(state, self.CONFIG.delays) == 90.0  # the delay ends first
+        assert step_zone({"a": (self.held(), inputs(), self.CONFIG)}, 60.0).next_deadline == (
+            self.UNTIL
+        )
+        state = step_room(state, inputs(), self.CONFIG, self.UNTIL)
+        assert pending_deadline(state, self.CONFIG.delays) is None
