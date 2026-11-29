@@ -194,6 +194,9 @@ def room_attributes(room: Room) -> dict[str, Any]:
         "last_occupied_state": (
             state.last_occupied_state.value if state.last_occupied_state else None
         ),
+        "hold_until": (
+            dt_util.utc_from_timestamp(state.hold_until) if state.hold_until is not None else None
+        ),
     }
 
 
@@ -415,7 +418,8 @@ class ZoneRuntime:
 
     @callback
     def _async_schedule_deadline(self, deadline: float | None) -> None:
-        """Update when a delayed presence change will count, so it counts on time."""
+        """Update when a room next changes by itself (a delay or a hold ends), so it
+        changes on time."""
         if deadline == self._deadline or not self._started:
             return
         self._async_cancel_deadline()
@@ -516,6 +520,23 @@ class ZoneRuntime:
             if person[CONF_SOURCE_ENTITY] == old:
                 person[CONF_SOURCE_ENTITY] = new
         self.hass.config_entries.async_update_entry(self.entry, options=options)
+
+    # -- holds ----------------------------------------------------------------
+
+    @callback
+    def async_hold(self, room: Room, duration: timedelta) -> None:
+        """Hold ``room`` as person-occupied for ``duration`` from now, replacing any hold."""
+        until = dt_util.utcnow().timestamp() + duration.total_seconds()
+        room.state = replace(room.state, hold_until=until)
+        self.async_update(refresh=False)
+
+    @callback
+    def async_cancel_hold(self, room: Room) -> None:
+        """End ``room``'s hold now, if it has one."""
+        if room.state.hold_until is None:
+            return
+        room.state = replace(room.state, hold_until=None)
+        self.async_update(refresh=False)
 
     # -- triggers -------------------------------------------------------------
 

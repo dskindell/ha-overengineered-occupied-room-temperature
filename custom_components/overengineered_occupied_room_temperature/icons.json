@@ -1,0 +1,10 @@
+{
+  "services": {
+    "hold_room": {
+      "service": "mdi:timer-play-outline"
+    },
+    "cancel_hold": {
+      "service": "mdi:timer-off-outline"
+    }
+  }
+}

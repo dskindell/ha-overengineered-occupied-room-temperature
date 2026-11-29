@@ -91,6 +91,7 @@ def test_every_saved_field_is_read_back() -> None:
         person_since=150.0,
         occupied=False,
         occupied_since=170.0,
+        hold_until=1900.0,
     )
     unset = [f.name for f in fields(RoomState) if getattr(state, f.name) == f.default]
     assert unset == ["last_update", "inputs"], "set every saved field above"
@@ -128,6 +129,9 @@ def test_a_bad_delay_start_is_dropped() -> None:
         ({"tau_name": "bogus"}, "tau_name", None),
         ({"last_occupied_state": "bogus"}, "last_occupied_state", None),
         ({"last_occupied_state": "open"}, "last_occupied_state", None),
+        ({"last_occupied_state": "hold"}, "last_occupied_state", None),
+        ({"hold_until": "soon"}, "hold_until", None),
+        ({"hold_until": math.nan}, "hold_until", None),
     ],
 )
 def test_a_bad_optional_field_takes_its_default(
@@ -137,3 +141,9 @@ def test_a_bad_optional_field_takes_its_default(
     assert state is not None
     assert getattr(state, field) == value
     assert state.weight == SAVED["weight"]
+
+
+def test_a_held_room_is_read_back() -> None:
+    state = saved_room_state({**SAVED, "status": "hold", "hold_until": 1900.0})
+    assert state is not None
+    assert (state.status, state.hold_until) == (Status.HOLD, 1900.0)

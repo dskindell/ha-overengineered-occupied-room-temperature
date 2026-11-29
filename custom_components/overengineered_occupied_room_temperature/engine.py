@@ -32,6 +32,8 @@ class Status(StrEnum):
     """An opening entity is on or the opening template is true."""
     DROPOUT = "dropout"
     """The temperature sensor has no usable reading."""
+    HOLD = "hold"
+    """Held as person-occupied until ``RoomState.hold_until``, whatever the presence inputs."""
     PERSON = "person"
     OCCUPIED = "occupied"
     UNOCCUPIED = "unoccupied"
@@ -139,6 +141,8 @@ class RoomState:
     """Whether the room counts as occupied, after the delays; None like ``person_present``."""
     occupied_since: float | None = None
     """When the occupancy input started to differ from ``occupied``, if it does."""
+    hold_until: float | None = None
+    """When the room's hold ends; None when it isn't held."""
     inputs: RoomInputs | None = None
     """The inputs this state was stepped with, before the delays; None before the
     first update. Not saved."""
@@ -182,7 +186,8 @@ def delayed(
 
 
 def pending_deadline(state: RoomState, delays: Delays) -> float | None:
-    """When the earliest delayed change in a stepped room will count, if one is waiting."""
+    """When a stepped room next changes by itself: a delayed change counts or its hold
+    ends."""
     deadlines = [
         since + (exit_ if counted else enter) * 60
         for counted, since, enter, exit_ in (
@@ -191,15 +196,19 @@ def pending_deadline(state: RoomState, delays: Delays) -> float | None:
         )
         if since is not None
     ]
+    if state.hold_until is not None:
+        deadlines.append(state.hold_until)
     return min(deadlines, default=None)
 
 
-def room_status(inputs: RoomInputs) -> Status:
-    """Pick the status driving the weight: open, dropout, person, then occupied."""
+def room_status(inputs: RoomInputs, *, held: bool = False) -> Status:
+    """Pick the status driving the weight: open, dropout, hold, person, then occupied."""
     if inputs.open:
         return Status.OPEN
     if inputs.temperature is None:
         return Status.DROPOUT
+    if held:
+        return Status.HOLD
     if inputs.person_present:
         return Status.PERSON
     if inputs.occupied:
@@ -210,7 +219,7 @@ def room_status(inputs: RoomInputs) -> Status:
 def target_weight(status: Status, weights: Weights) -> float:
     """Weight a room heads toward for a given status."""
     match status:
-        case Status.PERSON:
+        case Status.HOLD | Status.PERSON:
             return weights.person
         case Status.OCCUPIED:
             return weights.occupied
@@ -237,12 +246,12 @@ def select_tau_name(
     ``occupied``. So does a room that becomes ``occupied`` from above the occupied
     weight: only a person leaves a room that high. An empty room *below* its
     unoccupied weight (after being open or dropped out, or when new) is rising,
-    so it uses occupancy rise.
+    so it uses occupancy rise. A hold counts as ``person``.
     """
-    if status is Status.PERSON:
+    if status in (Status.HOLD, Status.PERSON):
         return TauName.PERSON_RISE
     if status is Status.OCCUPIED:
-        if previous_status is Status.PERSON or (
+        if previous_status in (Status.HOLD, Status.PERSON) or (
             previous_status is Status.OCCUPIED and previous_tau_name is TauName.PERSON_FALL
         ):
             return TauName.PERSON_FALL
@@ -269,7 +278,9 @@ def step_room(
     Smoothing is piecewise: the time since the last update is applied toward the
     target that was in effect during that time, and only then is the new target
     chosen. ``grace`` (the startup grace period) freezes the weight but still
-    tracks inputs, status and dropouts.
+    tracks inputs, status, dropouts and holds. A hold overrides the presence
+    inputs, which are still tracked (with their delays) for when it ends; a room
+    leaving a hold falls as if a person had left.
     """
     elapsed = 0.0
     if not grace and state.last_update is not None:
@@ -310,10 +321,19 @@ def step_room(
         config.delays.occupancy_exit,
         now,
     )
-    status = room_status(replace(inputs, person_present=person_present, occupied=occupied))
-    last_occupied_state = (
-        status if status in (Status.PERSON, Status.OCCUPIED) else state.last_occupied_state
+    hold_until = (
+        state.hold_until if state.hold_until is not None and now < state.hold_until else None
     )
+    status = room_status(
+        replace(inputs, person_present=person_present, occupied=occupied),
+        held=hold_until is not None,
+    )
+    if status is Status.HOLD:
+        last_occupied_state: Status | None = Status.PERSON
+    elif status in (Status.PERSON, Status.OCCUPIED):
+        last_occupied_state = status
+    else:
+        last_occupied_state = state.last_occupied_state
 
     target = target_weight(status, config.weights)
     tau_name = select_tau_name(
@@ -343,6 +363,7 @@ def step_room(
         person_since=person_since,
         occupied=occupied,
         occupied_since=occupied_since,
+        hold_until=hold_until,
         inputs=inputs,
     )
 
@@ -453,7 +474,7 @@ class ZoneStep:
     rooms: dict[str, RoomState]
     result: Aggregate
     next_deadline: float | None = None
-    """When the earliest delayed presence change will count, if one is waiting."""
+    """When a room next changes by itself (``pending_deadline``), if one will."""
 
 
 def step_zone(

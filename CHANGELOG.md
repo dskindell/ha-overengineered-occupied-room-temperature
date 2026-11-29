@@ -2,6 +2,12 @@
 
 All notable changes to OORT. Versions follow [Semantic Versioning](https://semver.org/); betas are published as GitHub pre-releases, which HACS offers only to those who turn on the repository's pre-release switch.
 
+## [Unreleased]
+
+### Added
+
+- `hold_room` and `cancel_hold` actions: count a room as occupied by a person for a set time (status `hold`, attribute `hold_until`), e.g. from a dashboard button that warms or cools a room before you go in.
+
 ## [1.0.1] - 2026-11-06
 
 The same code as 1.0.1-beta.1.
