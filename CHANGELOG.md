@@ -2,7 +2,7 @@
 
 All notable changes to OORT. Versions follow [Semantic Versioning](https://semver.org/); betas are published as GitHub pre-releases, which HACS offers only to those who turn on the repository's pre-release switch.
 
-## [Unreleased]
+## [1.1.0-beta.1] - 2026-11-29
 
 ### Added
 
